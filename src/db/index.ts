@@ -16,6 +16,14 @@ function getPool(): Pool {
         // hold a pool slot forever; repeated health probes can then exhaust it.
         connectionTimeoutMillis: 5_000,
       });
+    // pg-pool re-emits errors from idle clients (e.g. Postgres restarts or
+    // drops a pooled connection) as an "error" event on the pool. Pool is an
+    // EventEmitter, so without a listener that event throws and crashes the
+    // process. The pool has already discarded the broken client by then, so
+    // logging is enough: the next checkout creates a replacement.
+    globalForDb.pool.on("error", (err) => {
+      console.error("Unexpected error on idle database client; it was discarded:", err);
+    });
   }
   return globalForDb.pool;
 }
