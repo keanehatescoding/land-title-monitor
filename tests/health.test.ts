@@ -31,7 +31,11 @@ describe("GET /api/health", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
+    expect(db.query).toHaveBeenNthCalledWith(1, "SET statement_timeout = 5000");
+    expect(db.query).toHaveBeenNthCalledWith(2, "select 1");
+    expect(db.query).toHaveBeenNthCalledWith(3, "RESET statement_timeout");
     expect(db.release).toHaveBeenCalledTimes(1);
+    expect(db.release).toHaveBeenCalledWith();
   });
 
   it("returns 503 when a database query fails", async () => {
@@ -41,7 +45,8 @@ describe("GET /api/health", () => {
 
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toEqual({ ok: false });
-    expect(db.release).toHaveBeenCalledTimes(1);
+    // The failed client may have an in-flight or broken session.
+    expect(db.release).toHaveBeenCalledWith(true);
   });
 
   it("returns 503 when the database does not answer before the deadline", async () => {
@@ -64,5 +69,33 @@ describe("GET /api/health", () => {
 
     expect(response.status).toBe(503);
     expect(db.release).not.toHaveBeenCalled();
+  });
+
+  it("discards the client when resetting the session timeout fails", async () => {
+    db.query
+      .mockResolvedValueOnce({}) // SET statement_timeout
+      .mockResolvedValueOnce({}) // select 1
+      .mockRejectedValueOnce(new Error("reset failed")); // RESET statement_timeout
+
+    const response = await GET();
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ok: true });
+    expect(db.release).toHaveBeenCalledWith(true);
+  });
+
+  it("discards the client when resetting the session timeout hangs", async () => {
+    db.query
+      .mockResolvedValueOnce({}) // SET statement_timeout
+      .mockResolvedValueOnce({}) // select 1
+      .mockImplementationOnce(() => new Promise(() => {})); // RESET statement_timeout
+
+    const pending = GET();
+    await vi.advanceTimersByTimeAsync(5_000);
+    const response = await pending;
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ok: true });
+    expect(db.release).toHaveBeenCalledWith(true);
   });
 });
