@@ -91,7 +91,7 @@ describe("GET /api/health", () => {
       .mockImplementationOnce(() => new Promise(() => {})); // RESET statement_timeout
 
     const pending = GET();
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(1_000);
     const response = await pending;
 
     expect(response.status).toBe(200);

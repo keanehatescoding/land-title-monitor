@@ -7,13 +7,17 @@ import { pool } from "@/db";
 export const dynamic = "force-dynamic";
 
 const DEADLINE_MS = 5_000;
+// The RESET runs after the probe has already answered the health question, and
+// the Docker HEALTHCHECK has a 5s overall timeout. Keep this short so a hung
+// RESET can't push an otherwise-healthy response past that budget.
+const RESET_DEADLINE_MS = 1_000;
 
 // statement_timeout bounds server-side execution, but the client can still
 // wait forever for response packets. Bound each await independently.
-function withDeadline<T>(promise: Promise<T>): Promise<T> {
+function withDeadline<T>(promise: Promise<T>, ms = DEADLINE_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("health probe timed out")), DEADLINE_MS);
+    timer = setTimeout(() => reject(new Error("health probe timed out")), ms);
   });
   return Promise.race([promise, timeout]).finally(() => {
     if (timer) clearTimeout(timer);
@@ -42,7 +46,7 @@ export async function GET() {
         // Clear the session timeout before returning the connection to the pool.
         // If the reset fails or hangs, discard the client instead.
         try {
-          await withDeadline(client.query("RESET statement_timeout"));
+          await withDeadline(client.query("RESET statement_timeout"), RESET_DEADLINE_MS);
           client.release();
         } catch {
           client.release(true);
