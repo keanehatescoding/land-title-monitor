@@ -11,6 +11,8 @@ const DEADLINE_MS = 5_000;
 // the Docker HEALTHCHECK has a 5s overall timeout. Keep this short so a hung
 // RESET can't push an otherwise-healthy response past that budget.
 const RESET_DEADLINE_MS = 1_000;
+// Leave room to return the HTTP response before Docker's 5s healthcheck timeout.
+const RESPONSE_HEADROOM_MS = 250;
 
 // statement_timeout bounds server-side execution, but the client can still
 // wait forever for response packets. Bound each await independently.
@@ -25,6 +27,7 @@ function withDeadline<T>(promise: Promise<T>, ms = DEADLINE_MS): Promise<T> {
 }
 
 export async function GET() {
+  const startedAt = Date.now();
   let client: PoolClient | undefined;
   let healthy = false;
   try {
@@ -44,12 +47,19 @@ export async function GET() {
     if (client) {
       if (healthy) {
         // Clear the session timeout before returning the connection to the pool.
-        // If the reset fails or hangs, discard the client instead.
-        try {
-          await withDeadline(client.query("RESET statement_timeout"), RESET_DEADLINE_MS);
-          client.release();
-        } catch {
+        // Cap RESET to the remaining healthcheck budget so a slow connect/probe
+        // cannot push an otherwise-healthy response past Docker's 5s timeout.
+        const remainingMs = DEADLINE_MS - (Date.now() - startedAt) - RESPONSE_HEADROOM_MS;
+        const resetDeadlineMs = Math.min(RESET_DEADLINE_MS, remainingMs);
+        if (resetDeadlineMs <= 0) {
           client.release(true);
+        } else {
+          try {
+            await withDeadline(client.query("RESET statement_timeout"), resetDeadlineMs);
+            client.release();
+          } catch {
+            client.release(true);
+          }
         }
       } else {
         // A timed-out query may still be in flight on the server. Discard this
