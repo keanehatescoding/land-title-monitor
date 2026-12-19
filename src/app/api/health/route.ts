@@ -27,7 +27,7 @@ function withDeadline<T>(promise: Promise<T>, ms = DEADLINE_MS): Promise<T> {
 }
 
 export async function GET() {
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   let client: PoolClient | undefined;
   let healthy = false;
   try {
@@ -49,7 +49,7 @@ export async function GET() {
         // Clear the session timeout before returning the connection to the pool.
         // Cap RESET to the remaining healthcheck budget so a slow connect/probe
         // cannot push an otherwise-healthy response past Docker's 5s timeout.
-        const remainingMs = DEADLINE_MS - (Date.now() - startedAt) - RESPONSE_HEADROOM_MS;
+        const remainingMs = DEADLINE_MS - (performance.now() - startedAt) - RESPONSE_HEADROOM_MS;
         const resetDeadlineMs = Math.min(RESET_DEADLINE_MS, remainingMs);
         if (resetDeadlineMs <= 0) {
           client.release(true);
