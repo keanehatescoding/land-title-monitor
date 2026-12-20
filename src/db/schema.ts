@@ -1,7 +1,5 @@
 import { relations, sql } from "drizzle-orm";
 import {
-  boolean,
-  date,
   index,
   integer,
   pgEnum,
