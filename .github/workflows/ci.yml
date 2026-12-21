@@ -17,6 +17,21 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Disposable database for the schema constraint tests (TEST_DATABASE_URL).
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: app
+          POSTGRES_DB: app_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app -d app_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       # Pinned to commit SHAs so a mutable tag cannot change what runs on CI.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -30,4 +45,6 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+        env:
+          TEST_DATABASE_URL: postgres://app:app@localhost:5432/app_test
       - run: npm run build

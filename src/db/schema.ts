@@ -1,5 +1,6 @@
 import { relations, sql } from "drizzle-orm";
 import {
+  check,
   index,
   integer,
   pgEnum,
@@ -80,12 +81,20 @@ export const parcels = pgTable(
     registry: text("registry").notNull(),
     kind: parcelKindEnum("kind").notNull().default("freehold"),
     label: text("label").notNull(),
-    // How often to re-pull the registry search. Nulls mean paused.
+    // How often to re-pull the registry search. Nulls mean paused. Each re-pull
+    // is a paid registry search, so 0 or negative (a due-every-tick loop) is
+    // rejected by the check below.
     monitorIntervalDays: integer("monitor_interval_days").default(7),
     monitoringPausedAt: timestamp("monitoring_paused_at", { withTimezone: true }),
     ...timestamps,
   },
-  (t) => [uniqueIndex("parcels_user_title_idx").on(t.ownerId, t.titleNumber)],
+  (t) => [
+    uniqueIndex("parcels_user_title_idx").on(t.ownerId, t.titleNumber),
+    check(
+      "parcels_monitor_interval_positive",
+      sql`${t.monitorIntervalDays} IS NULL OR ${t.monitorIntervalDays} >= 1`,
+    ),
+  ],
 );
 
 /** A snapshot of the official search for a parcel at one point in time. The diff between snapshots drives alerts. */
@@ -98,7 +107,9 @@ export const titleSnapshots = pgTable(
       .references(() => parcels.id, { onDelete: "cascade" }),
     takenAt: timestamp("taken_at", { withTimezone: true }).notNull().defaultNow(),
     source: text("source").notNull().default("ardhisasa"),
-    // Raw JSON payload from the search. Content hashed for cheap change detection.
+    // Raw JSON payload from the search. Content hashed for cheap change detection;
+    // the hash is compared as a string, so it must be canonical lowercase hex or
+    // an unchanged title would look changed and raise a false alert.
     payload: text("payload").notNull(),
     payloadSha256: text("payload_sha256").notNull(),
     ownersListed: text("owners_listed").array().notNull().default(sql`'{}'::text[]`),
@@ -106,7 +117,10 @@ export const titleSnapshots = pgTable(
     caveatsListed: text("caveats_listed").array().notNull().default(sql`'{}'::text[]`),
     acreage: text("acreage"),
   },
-  (t) => [index("title_snapshots_parcel_idx").on(t.parcelId, t.takenAt)],
+  (t) => [
+    index("title_snapshots_parcel_idx").on(t.parcelId, t.takenAt),
+    check("title_snapshots_payload_sha256_hex", sql`${t.payloadSha256} ~ '^[0-9a-f]{64}$'`),
+  ],
 );
 
 export const alerts = pgTable(
@@ -131,6 +145,13 @@ export const alerts = pgTable(
   (t) => [
     index("alerts_parcel_idx").on(t.parcelId, t.createdAt),
     index("alerts_unack_idx").on(t.acknowledgedAt),
+    // An alert can't have an acknowledger without being acknowledged, or it would
+    // keep showing as unacknowledged. (acknowledged_by alone may be null: the
+    // acknowledging user can be deleted.)
+    check(
+      "alerts_ack_consistent",
+      sql`${t.acknowledgedBy} IS NULL OR ${t.acknowledgedAt} IS NOT NULL`,
+    ),
   ],
 );
 
@@ -151,7 +172,10 @@ export const verifications = pgTable(
     completedAt: timestamp("completed_at", { withTimezone: true }),
     ...timestamps,
   },
-  (t) => [index("verifications_requester_idx").on(t.requesterId, t.createdAt)],
+  (t) => [
+    index("verifications_requester_idx").on(t.requesterId, t.createdAt),
+    check("verifications_fee_kes_nonnegative", sql`${t.feeKes} >= 0`),
+  ],
 );
 
 export const subscriptions = pgTable(
@@ -167,7 +191,11 @@ export const subscriptions = pgTable(
     accessUntil: timestamp("access_until", { withTimezone: true }).notNull(),
     ...timestamps,
   },
-  (t) => [index("subscriptions_user_idx").on(t.userId, t.status)],
+  (t) => [
+    index("subscriptions_user_idx").on(t.userId, t.status),
+    check("subscriptions_monthly_price_kes_nonnegative", sql`${t.monthlyPriceKes} >= 0`),
+    check("subscriptions_parcels_included_nonnegative", sql`${t.parcelsIncluded} >= 0`),
+  ],
 );
 
 export const parcelRelations = relations(parcels, ({ one, many }) => ({
