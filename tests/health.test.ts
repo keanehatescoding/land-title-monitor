@@ -71,6 +71,31 @@ describe("GET /api/health", () => {
     expect(db.release).not.toHaveBeenCalled();
   });
 
+  it("returns 503 and discards a late client when connection acquisition hangs past the deadline", async () => {
+    let resolveConnect!: (client: { query: typeof db.query; release: typeof db.release }) => void;
+    db.connect.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveConnect = resolve;
+        }),
+    );
+
+    const pending = GET();
+    await vi.advanceTimersByTimeAsync(5_000);
+    const response = await pending;
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ ok: false });
+    expect(db.release).not.toHaveBeenCalled();
+
+    // The pool eventually hands over a client after we've already given up.
+    resolveConnect({ query: db.query, release: db.release });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(db.release).toHaveBeenCalledWith(true);
+  });
+
   it("discards the client when resetting the session timeout fails", async () => {
     db.query
       .mockResolvedValueOnce({}) // SET statement_timeout
