@@ -31,7 +31,15 @@ export async function GET() {
   let client: PoolClient | undefined;
   let healthy = false;
   try {
-    client = await pool.connect();
+    const connectPromise = pool.connect();
+    try {
+      client = await withDeadline(connectPromise);
+    } catch (err) {
+      // A queued pool checkout has no timeout of its own. If our deadline wins,
+      // discard the client if it arrives later so it doesn't leak a pool slot.
+      void connectPromise.then((lateClient) => lateClient.release(true)).catch(() => {});
+      throw err;
+    }
     // connectionTimeoutMillis covers connection setup; the statement timeout
     // covers execution on this checked-out session.
     await withDeadline(client.query("SET statement_timeout = 5000"));
